@@ -22,7 +22,7 @@ def compute_policies(db_path: Path = DB_PATH) -> pd.DataFrame:
             "SELECT units_sold FROM daily_sales WHERE product_id = ? "
             "ORDER BY sale_date DESC LIMIT 90", con, params=(p.product_id,))
         fc = pd.read_sql(
-            "SELECT yhat FROM forecasts WHERE product_id = ? "
+            "SELECT yhat FROM forecasts WHERE product_id = ? AND scenario = 'baseline' "
             "ORDER BY forecast_date LIMIT ?", con,
             params=(p.product_id, p.lead_time_days))
         daily_mean = fc["yhat"].mean() if len(fc) else hist["units_sold"].mean()
@@ -81,6 +81,29 @@ def simulate_stockouts(db_path: Path = DB_PATH, days: int = 180, seed: int = 11)
             "reduction_pct": round(reduction, 1)}
 
 
+def financial_summary(db_path: Path = DB_PATH) -> pd.DataFrame:
+    """Per-SKU financial view: projected 28-day revenue and gross margin from
+    baseline forecasts, plus capital tied up in safety stock."""
+    con = sqlite3.connect(db_path)
+    df = pd.read_sql("""
+        SELECT pr.product_id, pr.product_name,
+               COALESCE(f.units, 0)                        AS forecast_units_28d,
+               ROUND(COALESCE(f.units, 0) * pr.unit_price, 2) AS projected_revenue,
+               ROUND(COALESCE(f.units, 0) * (pr.unit_price - pr.unit_cost), 2)
+                                                           AS projected_margin,
+               ROUND(COALESCE(ip.safety_stock, 0) * pr.unit_cost, 2)
+                                                           AS safety_stock_capital
+        FROM products pr
+        LEFT JOIN (SELECT product_id, SUM(yhat) AS units FROM forecasts
+                   WHERE scenario = 'baseline' GROUP BY product_id) f
+               USING (product_id)
+        LEFT JOIN inventory_policy ip USING (product_id)
+        ORDER BY projected_revenue DESC""", con)
+    con.close()
+    return df
+
+
 if __name__ == "__main__":
     print(compute_policies().to_string(index=False))
     print(simulate_stockouts())
+    print(financial_summary().to_string(index=False))

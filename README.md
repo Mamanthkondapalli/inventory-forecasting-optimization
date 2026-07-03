@@ -13,6 +13,13 @@ plus an interactive Streamlit dashboard for analysts.
 - **Stockout-days reduced from 22 to 0** in a 180-day demand-replay simulation
   versus a naive mean-demand reorder policy — safety stock sized for a 95%
   cycle service level (z = 1.65) eliminated every stockout event.
+- **Promotion scenario planner** — the Prophet promo regressor powers a
+  what-if toggle: forecast the next 28 days under a planned promotion, see the
+  demand uplift, and get the extra order quantity needed to avoid
+  promo-driven stockouts.
+- **Financial impact layer** — per-SKU projected 28-day revenue and gross
+  margin from the forecasts, plus the working capital tied up in safety
+  stock — translating units into dollars for business stakeholders.
 - Forecasts, reorder policies, and sales history all live in SQL
   (`sql/schema.sql`) so the dashboard and optimizer stay decoupled from the
   modeling code.
@@ -32,8 +39,8 @@ plus an interactive Streamlit dashboard for analysts.
    and loads them into SQLite via `sql/schema.sql`.
 2. **`src/forecast.py`** — fits Prophet per SKU with an `on_promo` regressor,
    backtests weekly MAPE on the final 28 days, then refits on full history and
-   writes a 28-day forecast (with uncertainty intervals) to the `forecasts`
-   table.
+   writes 28-day forecasts (with uncertainty intervals) for two scenarios —
+   `baseline` and `promo` — to the `forecasts` table.
 3. **`src/optimize.py`** — converts forecasts into inventory policy:
    `reorder_point = lead-time forecast demand + z·σ·√(lead time)` safety
    stock, with a two-week order quantity. A discrete-event replay of actual

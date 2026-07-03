@@ -27,10 +27,11 @@ CREATE TABLE IF NOT EXISTS inventory_policy (
 CREATE TABLE IF NOT EXISTS forecasts (
     product_id    TEXT NOT NULL REFERENCES products(product_id),
     forecast_date DATE NOT NULL,
+    scenario      TEXT NOT NULL DEFAULT 'baseline',  -- baseline | promo
     yhat          REAL NOT NULL,
     yhat_lower    REAL NOT NULL,
     yhat_upper    REAL NOT NULL,
-    PRIMARY KEY (product_id, forecast_date)
+    PRIMARY KEY (product_id, forecast_date, scenario)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_date ON daily_sales(sale_date);

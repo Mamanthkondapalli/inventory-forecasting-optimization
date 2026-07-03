@@ -54,17 +54,19 @@ def evaluate_product(product_id: str, db_path: Path = DB_PATH) -> dict:
     weekly_pred = pred.set_index("ds")["yhat"].resample("W").sum().values
     score = mape(weekly_actual, weekly_pred)
 
+    # Forecast two scenarios: business-as-usual and a sustained promotion,
+    # using the promo regressor learned from historical promo uplift.
     full_model = _fit(df)
     future = full_model.make_future_dataframe(periods=HORIZON_DAYS)
-    future["on_promo"] = 0
-    fc = full_model.predict(future).tail(HORIZON_DAYS)
-
     con = sqlite3.connect(db_path)
     con.execute("DELETE FROM forecasts WHERE product_id = ?", (product_id,))
-    rows = [(product_id, r.ds.date().isoformat(), max(r.yhat, 0),
-             max(r.yhat_lower, 0), max(r.yhat_upper, 0))
-            for r in fc.itertuples()]
-    con.executemany("INSERT INTO forecasts VALUES (?,?,?,?,?)", rows)
+    for scenario, promo_flag in [("baseline", 0), ("promo", 1)]:
+        future["on_promo"] = promo_flag
+        fc = full_model.predict(future).tail(HORIZON_DAYS)
+        rows = [(product_id, r.ds.date().isoformat(), scenario, max(r.yhat, 0),
+                 max(r.yhat_lower, 0), max(r.yhat_upper, 0))
+                for r in fc.itertuples()]
+        con.executemany("INSERT INTO forecasts VALUES (?,?,?,?,?,?)", rows)
     con.commit()
     con.close()
     return {"product_id": product_id, "weekly_mape": round(score, 2)}

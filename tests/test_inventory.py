@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from src.generate_data import build_database
-from src.optimize import compute_policies, simulate_stockouts
+from src.optimize import compute_policies, financial_summary, simulate_stockouts
 
 
 @pytest.fixture(scope="module")
@@ -41,6 +41,15 @@ def test_policies_and_simulation(db):
     assert (policies["reorder_point"] > policies["safety_stock"]).all()
     sim = simulate_stockouts(db, days=180)
     assert sim["optimized_stockout_days"] <= sim["naive_stockout_days"]
+
+
+def test_financial_summary(db):
+    compute_policies(db)
+    fin = financial_summary(db)
+    assert len(fin) == 5
+    # Margin can never exceed revenue; safety stock ties up real capital.
+    assert (fin["projected_margin"] <= fin["projected_revenue"]).all()
+    assert (fin["safety_stock_capital"] > 0).all()
 
 
 def test_mape_metric():
