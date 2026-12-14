@@ -40,12 +40,16 @@ def mape(actual: np.ndarray, predicted: np.ndarray) -> float:
     return float(np.mean(np.abs((actual[mask] - predicted[mask]) / actual[mask])) * 100)
 
 
-def evaluate_product(product_id: str, db_path: Path = DB_PATH) -> dict:
-    """Backtest on the final HOLDOUT_DAYS, then refit on full history and
-    write a HORIZON_DAYS forward forecast to the forecasts table."""
-    df = load_sales(product_id, db_path)
-    train, test = df.iloc[:-HOLDOUT_DAYS], df.iloc[-HOLDOUT_DAYS:]
+def seasonal_naive(train: pd.DataFrame, dates: pd.Series) -> pd.Series:
+    """Repeat the most recent observed demand for each weekday."""
+    by_weekday = train.groupby(train["ds"].dt.dayofweek)["y"].last()
+    baseline = dates.dt.dayofweek.map(by_weekday)
+    if baseline.isna().any():
+        raise ValueError("Seasonal baseline requires history for each forecast weekday")
+    return pd.Series(baseline.to_numpy(), index=pd.DatetimeIndex(dates))
 
+
+def score_holdout(train: pd.DataFrame, test: pd.DataFrame) -> tuple[float, float]:
     model = _fit(train)
     pred = model.predict(test[["ds", "on_promo"]])
     # Compare weekly aggregates: inventory decisions are made on weekly
@@ -53,6 +57,18 @@ def evaluate_product(product_id: str, db_path: Path = DB_PATH) -> dict:
     weekly_actual = test.set_index("ds")["y"].resample("W").sum().values
     weekly_pred = pred.set_index("ds")["yhat"].resample("W").sum().values
     score = mape(weekly_actual, weekly_pred)
+    baseline = seasonal_naive(train, test["ds"])
+    baseline_score = mape(weekly_actual, baseline.resample("W").sum().values)
+    return score, baseline_score
+
+
+def evaluate_product(product_id: str, db_path: Path = DB_PATH) -> dict:
+    """Backtest on the final HOLDOUT_DAYS, then refit on full history and
+    write a HORIZON_DAYS forward forecast to the forecasts table."""
+    df = load_sales(product_id, db_path)
+    train, test = df.iloc[:-HOLDOUT_DAYS], df.iloc[-HOLDOUT_DAYS:]
+
+    score, baseline_score = score_holdout(train, test)
 
     # Forecast two scenarios: business-as-usual and a sustained promotion,
     # using the promo regressor learned from historical promo uplift.
@@ -69,7 +85,8 @@ def evaluate_product(product_id: str, db_path: Path = DB_PATH) -> dict:
         con.executemany("INSERT INTO forecasts VALUES (?,?,?,?,?,?)", rows)
     con.commit()
     con.close()
-    return {"product_id": product_id, "weekly_mape": round(score, 2)}
+    return {"product_id": product_id, "weekly_mape": round(score, 2),
+            "seasonal_naive_weekly_mape": round(baseline_score, 2)}
 
 
 def run_all(db_path: Path = DB_PATH) -> list[dict]:
@@ -83,4 +100,5 @@ def run_all(db_path: Path = DB_PATH) -> list[dict]:
 
 if __name__ == "__main__":
     for r in run_all():
-        print(f"{r['product_id']}: weekly MAPE {r['weekly_mape']}%")
+        print(f"{r['product_id']}: weekly MAPE {r['weekly_mape']}% "
+              f"(seasonal naive {r['seasonal_naive_weekly_mape']}%)")
