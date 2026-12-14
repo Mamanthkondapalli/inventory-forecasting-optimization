@@ -38,7 +38,7 @@ Lower mean absolute percentage error (MAPE) is better.
 | SKU-001 | Cold Brew Coffee 12pk | 1.96% | 10.11% |
 | SKU-002 | Organic Granola 500g | 4.95% | 2.81% |
 | SKU-003 | Yoga Mat Pro | 4.51% | 6.89% |
-| SKU-004 | Wireless Earbuds X2 | 1.70% | 4.01% |
+| SKU-004 | Wireless Earbuds X2 | 1.73% | 4.01% |
 | SKU-005 | Scented Candle Set | 4.15% | 12.66% |
 
 Prophet had lower error for four products. For granola, repeating the last
@@ -58,6 +58,17 @@ Across five synthetic products and four windows (September 10–December 30,
 the 20 per-window errors was 4.4% for Prophet and 10.2% for the weekday
 baseline. Granola in the last window was the exception. The simulated demand
 has seasonal structure and Prophet receives the promotion calendar in advance.
+
+These results were reproduced with Python 3.12, Prophet 1.1.7, CmdStanPy
+1.2.5, pandas 2.3.3, and NumPy 2.2.6. To match that setup in a clean environment:
+
+```sh
+pip install prophet==1.1.7 cmdstanpy==1.2.5 pandas==2.3.3 numpy==2.2.6
+python -m src.generate_data
+python -m src.backtest --folds 4 > backtest.csv
+```
+
+Small optimizer differences can affect the last decimal place.
 
 ## How It Works
 
