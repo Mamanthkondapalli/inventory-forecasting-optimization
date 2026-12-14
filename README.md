@@ -8,7 +8,7 @@ plus an interactive Streamlit dashboard for analysts.
 
 ## Results
 
-- **Weekly MAPE 1.8–5.0% (avg 3.5%)** across 5 SKUs on a 28-day holdout
+- **Weekly MAPE 1.7–5.0% (avg 3.5%)** across 5 SKUs on a 28-day holdout
   backtest, using Prophet with weekly/yearly seasonality and a promo regressor.
 - **Stockout-days reduced from 22 to 0** in a 180-day demand-replay simulation
   versus a naive mean-demand reorder policy — safety stock sized for a 95%
@@ -24,13 +24,51 @@ plus an interactive Streamlit dashboard for analysts.
   (`sql/schema.sql`) so the dashboard and optimizer stay decoupled from the
   modeling code.
 
-| SKU | Product | Weekly MAPE |
-|---|---|---|
-| SKU-001 | Cold Brew Coffee 12pk | 1.96% |
-| SKU-002 | Organic Granola 500g | 4.95% |
-| SKU-003 | Yoga Mat Pro | 4.50% |
-| SKU-004 | Wireless Earbuds X2 | 1.76% |
-| SKU-005 | Scented Candle Set | 4.15% |
+### Forecast benchmark
+
+On the seeded synthetic dataset (730 daily observations per product, seed 7),
+reserve the last 28 days. Fit Prophet on earlier sales and supply the holdout
+promotion calendar as a known input. For the seasonal-naive benchmark, repeat
+the last training observation for each weekday throughout the holdout. Score
+both forecasts on the same calendar-week totals, including partial weeks.
+Lower mean absolute percentage error (MAPE) is better.
+
+| SKU | Product | Prophet weekly MAPE | Seasonal-naive weekly MAPE |
+|---|---|---:|---:|
+| SKU-001 | Cold Brew Coffee 12pk | 1.96% | 10.11% |
+| SKU-002 | Organic Granola 500g | 4.95% | 2.81% |
+| SKU-003 | Yoga Mat Pro | 4.51% | 6.89% |
+| SKU-004 | Wireless Earbuds X2 | 1.73% | 4.01% |
+| SKU-005 | Scented Candle Set | 4.15% | 12.66% |
+
+Prophet had lower error for four products. For granola, repeating the last
+week was more accurate. This comparison covers one simulated holdout.
+Run the first two Python commands in Quickstart to regenerate both scores per
+SKU in the terminal and in `data/mape_results.json`.
+
+#### Repeat across forecast dates
+
+After generating sales, run `python -m src.backtest --folds 4 > backtest.csv`.
+Each row scores one product on one 28-day window. The training history expands
+before each forecast, and test windows do not overlap. The benchmark reads
+sales without refitting or replacing the dashboard's saved forecasts.
+
+Across five synthetic products and four windows (September 10–December 30,
+2025), Prophet had lower weekly MAPE in 19 of 20 comparisons. The mean of
+the 20 per-window errors was 4.4% for Prophet and 10.2% for the weekday
+baseline. Granola in the last window was the exception. The simulated demand
+has seasonal structure and Prophet receives the promotion calendar in advance.
+
+These results were reproduced with Python 3.12, Prophet 1.1.7, CmdStanPy
+1.2.5, pandas 2.3.3, and NumPy 2.2.6. To match that setup in a clean environment:
+
+```sh
+pip install prophet==1.1.7 cmdstanpy==1.2.5 pandas==2.3.3 numpy==2.2.6
+python -m src.generate_data
+python -m src.backtest --folds 4 > backtest.csv
+```
+
+Small optimizer differences can affect the last decimal place.
 
 ## How It Works
 

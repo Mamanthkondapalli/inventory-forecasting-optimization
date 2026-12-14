@@ -57,3 +57,31 @@ def test_mape_metric():
     actual = np.array([100.0, 200.0, 150.0])
     assert mape(actual, actual) == 0.0
     assert mape(actual, actual * 1.1) == pytest.approx(10.0, abs=0.01)
+
+
+def test_seasonal_naive_repeats_training_week_across_horizon():
+    import pandas as pd
+    from src.forecast import seasonal_naive
+
+    dates = pd.date_range("2024-01-01", periods=14)
+    train = pd.DataFrame({"ds": dates, "y": range(14)})
+    future = pd.Series(pd.date_range("2024-01-15", periods=28))
+    forecast = seasonal_naive(train, future)
+    assert forecast.tolist() == list(range(7, 14)) * 4
+    assert forecast.index.tolist() == future.tolist()
+
+
+def test_rolling_windows_are_disjoint_and_only_train_on_the_past():
+    import pandas as pd
+    from src.backtest import rolling_splits
+
+    sales = pd.DataFrame({"ds": pd.date_range("2024-01-01", periods=91)})
+    splits = list(rolling_splits(sales, 3))
+    assert [len(train) for train, _ in splits] == [7, 35, 63]
+    assert [len(test) for _, test in splits] == [28, 28, 28]
+    assert all(train.ds.max() < test.ds.min() for train, test in splits)
+    assert pd.concat([test for _, test in splits]).equals(sales.iloc[7:])
+    with pytest.raises(ValueError):
+        list(rolling_splits(sales, 4))
+    with pytest.raises(ValueError):
+        list(rolling_splits(sales.drop(index=20), 2))
