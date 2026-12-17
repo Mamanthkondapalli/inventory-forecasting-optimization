@@ -10,3 +10,67 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: pytest -q
+
+  forecast-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install benchmark dependencies
+        run: python -m pip install prophet==1.1.7 cmdstanpy==1.2.5 pandas==2.3.3 numpy==2.2.6
+      - name: Generate and score four synthetic holdouts
+        run: |
+          python -m src.generate_data
+          python -m src.backtest --folds 4 > backtest.csv
+      - name: Verify and summarize scores
+        shell: bash
+        run: |
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import csv
+          from datetime import date, timedelta
+          from math import isfinite
+          from statistics import mean
+
+          with open("backtest.csv", newline="") as report:
+              rows = list(csv.DictReader(report))
+          first = date(2025, 9, 10)
+          windows = {
+              (first + timedelta(days=28 * i), first + timedelta(days=28 * i + 27))
+              for i in range(4)
+          }
+          expected = {(f"SKU-{i:03d}", a, b) for i in range(1, 6) for a, b in windows}
+          seen = set()
+          prophet, baseline = [], []
+          for row in rows:
+              key = (
+                  row["product_id"],
+                  date.fromisoformat(row["first_test_day"]),
+                  date.fromisoformat(row["last_test_day"]),
+              )
+              assert key not in seen, f"Duplicate backtest row: {key}"
+              seen.add(key)
+              scores = [float(row[k]) for k in (
+                  "prophet_weekly_mape", "seasonal_naive_weekly_mape"
+              )]
+              assert all(isfinite(x) and x >= 0 for x in scores), f"Invalid scores: {key}"
+              prophet.append(scores[0])
+              baseline.append(scores[1])
+          assert seen == expected, f"Wrong product/window coverage: {seen ^ expected}"
+          p, b = mean(prophet), mean(baseline)
+          assert abs(p - 4.4) <= 0.5 and abs(b - 10.2) <= 0.5, (p, b)
+          wins = sum(x < y for x, y in zip(prophet, baseline))
+          assert 0 < wins < len(rows), "Expected examples that favor both methods"
+          print("## Synthetic inventory forecasting benchmark")
+          print(f"- {len(rows)} comparisons: five products × four 28-day holdouts")
+          print(f"- Mean weekly MAPE: Prophet **{p:.2f}%**, seasonal-naive **{b:.2f}%**")
+          print(f"- Prophet has lower error in {wins}/{len(rows)} comparisons.")
+          PY
+      - name: Save benchmark CSV
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-inventory-backtest
+          path: backtest.csv
+          if-no-files-found: error
