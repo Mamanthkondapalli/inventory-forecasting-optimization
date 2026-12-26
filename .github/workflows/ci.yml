@@ -10,6 +10,39 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: pytest -q
+      - name: Reproduce explicit sales-date contract
+        shell: bash
+        run: |
+          python -m src.generate_data
+          mkdir -p quality-reports
+          python -m src.quality --as-of 2025-12-30 > quality-reports/clean.json
+          stale=0; future=0
+          python -m src.quality --as-of 2025-12-31 > quality-reports/stale.json || stale=$?
+          python -m src.quality --as-of 2025-12-29 > quality-reports/future.json || future=$?
+          test "$stale" -eq 2
+          test "$future" -eq 2
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          for name, as_of, code, detail in [
+              ("clean", "2025-12-30", None, {}),
+              ("stale", "2025-12-31", "stale_product", {"days_behind": 1}),
+              ("future", "2025-12-29", "future_sales", {"count": 1}),
+          ]:
+              report = json.loads(Path(f"quality-reports/{name}.json").read_text())
+              assert report["schema_version"] == 2 and report["as_of"] == as_of
+              assert report["dataset_last_day"] == "2025-12-30"
+              assert report["status"] == ("blocked" if code else "pass")
+              assert report["issues"] == ([
+                  {"code": code, "product_id": f"SKU-{i:03d}", **detail}
+                  for i in range(1, 6)] if code else [])
+          PY
+      - name: Save synthetic sales quality reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-sales-quality
+          path: quality-reports/*.json
+          if-no-files-found: error
 
   forecast-benchmark:
     runs-on: ubuntu-latest
