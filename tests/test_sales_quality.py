@@ -127,3 +127,93 @@ def test_forecast_cli_blocks_and_preserves_existing_outputs(db, tmp_path):
     assert json.loads(result.stderr)["issues"] == [
         {"code": "missing_days", "product_id": "SKU-005", "count": 1}]
     assert (target.read_bytes(), artifact.read_bytes()) == before
+
+
+def test_as_of_matches_latest_and_legacy_report_is_unchanged(db):
+    before = db.read_bytes()
+    legacy = check_sales(db)
+    assert list(legacy) == ["schema_version", "status", "dataset_last_day",
+                            "minimum_history_days", "products", "issues"]
+    assert legacy["schema_version"] == 1
+    report = check_sales(db, as_of="2024-03-10")
+    assert report == {**legacy, "schema_version": 2, "as_of": "2024-03-10"}
+    assert report == check_sales(db, as_of="2024-03-10")
+    assert db.read_bytes() == before
+
+
+def test_as_of_blocks_uniform_staleness_and_future_only(db):
+    assert check_sales(db)["status"] == "pass"
+    stale = check_sales(db, as_of="2024-03-12")
+    assert stale["status"] == "blocked"
+    assert stale["issues"] == [
+        {"code": "stale_product", "product_id": f"SKU-{i:03d}", "days_behind": 2}
+        for i in range(1, 6)]
+    future = check_sales(db, as_of="2024-03-08")
+    assert future["issues"] == [
+        {"code": "future_sales", "product_id": f"SKU-{i:03d}", "count": 2}
+        for i in range(1, 6)]
+    # All observed days are in the future of this requested snapshot.
+    assert all(i["code"] == "future_sales"
+               for i in check_sales(db, as_of="2023-12-31")["issues"])
+
+
+def test_future_rows_cannot_hide_stale_completed_sales(db):
+    mutate(db, "DELETE FROM daily_sales WHERE product_id='SKU-005' AND sale_date='2024-03-10'")
+    assert check_sales(db, as_of="2024-03-10")["issues"] == [
+        {"code": "stale_product", "product_id": "SKU-005", "days_behind": 1}]
+    # Replace the missing completed day with one in the future.
+    mutate(db, "INSERT INTO daily_sales VALUES ('SKU-005','2024-03-11',1,0)")
+    issues = check_sales(db, as_of="2024-03-10")["issues"]
+    assert {"code": "future_sales", "product_id": "SKU-005", "count": 1} in issues
+    assert {"code": "stale_product", "product_id": "SKU-005", "days_behind": 1} in issues
+    assert all(i.get("product_id") == "SKU-005" for i in issues)
+
+
+@pytest.mark.parametrize("value", ["", "2024-3-10", "20240310", "2024-02-30",
+                                   "2024-03-10T00:00:00"])
+def test_as_of_rejects_noncanonical_input(db, value):
+    with pytest.raises(ValueError, match="canonical"):
+        check_sales(db, as_of=value)
+    for module, extra in [("src.quality", ["--db", str(db)]), ("src.forecast", [])]:
+        result = subprocess.run([sys.executable, "-m", module, *extra, "--as-of", value],
+                                capture_output=True, text=True)
+        assert result.returncode == 2 and not result.stdout
+        assert "canonical YYYY-MM-DD" in result.stderr
+
+
+def test_as_of_unreadable_database_reports_reference(tmp_path):
+    missing = tmp_path / "missing.db"
+    report = check_sales(missing, as_of="2024-02-29")
+    assert report["schema_version"] == 2 and report["as_of"] == "2024-02-29"
+    assert report["issues"] == [{"code": "database_unreadable"}]
+    assert not missing.exists()
+
+
+@pytest.mark.parametrize(("reference", "reason"), [
+    ("2024-03-11", "stale_product"), ("2024-03-09", "future_sales"),
+])
+def test_as_of_forecast_cli_blocks_and_preserves_prior_outputs(db, tmp_path, reference, reason):
+    root = Path(__file__).resolve().parent.parent
+    checkout = tmp_path / "isolated"
+    shutil.copytree(root / "src", checkout / "src",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    data = checkout / "data"
+    data.mkdir()
+    target = data / "inventory.db"
+    shutil.copyfile(db, target)
+    mutate(target, "INSERT INTO forecasts VALUES ('SKU-001','2024-04-01','baseline',123,100,150)")
+    artifact = data / "mape_results.json"
+    artifact.write_text('[{"previous_run": true}]')
+    before = target.read_bytes(), artifact.read_bytes()
+    args = ["--as-of", reference]
+    preflight = subprocess.run([sys.executable, "-m", "src.quality", *args],
+                               cwd=checkout, capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-m", "src.forecast", *args],
+                            cwd=checkout, capture_output=True, text=True)
+    assert preflight.returncode == result.returncode == 2 and not result.stdout
+    assert preflight.stdout == result.stderr
+    report = json.loads(result.stderr)
+    assert report["as_of"] == reference
+    assert len(report["issues"]) == 5
+    assert all(i["code"] == reason for i in report["issues"])
+    assert (target.read_bytes(), artifact.read_bytes()) == before

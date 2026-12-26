@@ -1,4 +1,5 @@
 """Prophet demand forecasting with MAPE evaluation, persisted to SQL."""
+import argparse
 import json
 import logging
 import sqlite3
@@ -9,7 +10,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from src.quality import DB_PATH, HOLDOUT_DAYS, SalesQualityError, check_sales
+from src.quality import (DB_PATH, HOLDOUT_DAYS, SalesQualityError,
+                         add_as_of_argument, check_sales)
 
 if TYPE_CHECKING:
     from prophet import Prophet
@@ -97,8 +99,8 @@ def evaluate_product(product_id: str, db_path: Path = DB_PATH) -> dict:
             "seasonal_naive_weekly_mape": round(baseline_score, 2)}
 
 
-def run_all(db_path: Path = DB_PATH) -> list[dict]:
-    report = check_sales(db_path)
+def run_all(db_path: Path = DB_PATH, *, as_of: str | None = None) -> list[dict]:
+    report = check_sales(db_path, as_of=as_of)
     if report["status"] != "pass":
         raise SalesQualityError(report)
     # Validate the entire batch before the first model fit or forecast write.
@@ -109,8 +111,11 @@ def run_all(db_path: Path = DB_PATH) -> list[dict]:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_as_of_argument(parser)
+    args = parser.parse_args()
     try:
-        results = run_all()
+        results = run_all(as_of=args.as_of)
     except SalesQualityError as exc:
         print(json.dumps(exc.report, indent=2), file=sys.stderr)
         raise SystemExit(2) from None

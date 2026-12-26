@@ -29,11 +29,33 @@ def _date(value):
         return None
 
 
-def check_sales(db_path: Path = DB_PATH) -> dict:
-    """Inspect one read-only SQLite snapshot without logging individual sales."""
+def add_as_of_argument(parser: argparse.ArgumentParser) -> None:
+    """Share the strict date argument across both command-line entry points."""
+    def canonical(value):
+        if _date(value) is None:
+            raise argparse.ArgumentTypeError("expected canonical YYYY-MM-DD calendar date")
+        return value
+
+    parser.add_argument("--as-of", type=canonical, metavar="YYYY-MM-DD",
+                        help="require the completed sales day for every SKU (no future dates)")
+
+
+def check_sales(db_path: Path = DB_PATH, *, as_of: str | None = None) -> dict:
+    """Inspect one read-only SQLite snapshot without logging individual sales.
+
+    Set as_of to the expected last completed sales day to detect uniformly
+    stale snapshots and future dates, independently of the wall clock.
+    """
+    reference = _date(as_of)
+    if as_of is not None and reference is None:
+        raise ValueError("as_of must be a canonical YYYY-MM-DD calendar date")
     report = {"schema_version": 1, "status": "pass",
               "dataset_last_day": None, "minimum_history_days": MIN_HISTORY_DAYS,
               "products": [], "issues": []}
+    if reference is not None:
+        # Keep the existing report contract unchanged for historical callers.
+        report["schema_version"] = 2
+        report["as_of"] = as_of
 
     def issue(code, product_id=None, **details):
         report["status"] = "blocked"
@@ -103,7 +125,15 @@ def check_sales(db_path: Path = DB_PATH) -> dict:
             issue("missing_days", pid, count=missing)
         if len(days) < MIN_HISTORY_DAYS:
             issue("insufficient_history", pid, actual_days=len(days))
-        if last is not None and latest is not None and last < latest:
+        if reference is not None:
+            future_count = sum(n for day, n in days.items() if day > reference)
+            if future_count:
+                issue("future_sales", pid, count=future_count)
+            # Future observations cannot make an incomplete snapshot look fresh.
+            last_completed = max((day for day in days if day <= reference), default=None)
+            if last_completed is not None and last_completed < reference:
+                issue("stale_product", pid, days_behind=(reference - last_completed).days)
+        elif last is not None and latest is not None and last < latest:
             issue("stale_product", pid, days_behind=(latest - last).days)
         invalid_units = sum(type(units) is not int or units < 0
                             for _, units, _ in sales)
@@ -128,8 +158,9 @@ def check_sales(db_path: Path = DB_PATH) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DB_PATH)
+    add_as_of_argument(parser)
     args = parser.parse_args()
-    report = check_sales(args.db)
+    report = check_sales(args.db, as_of=args.as_of)
     print(json.dumps(report, indent=2))
     return 0 if report["status"] == "pass" else 2
 

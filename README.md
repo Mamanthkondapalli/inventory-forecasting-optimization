@@ -83,11 +83,33 @@ when the database cannot be read or has no products.
 The standalone preflight reads SQLite without modifying it and emits stable
 JSON (schema version 1, per-product dates/counts, issue codes and counts).
 A failure exits with code 2. The forecast entry point also exits 2, printing
-the blocked JSON to stderr before any model fits or writes. The date reference
-is the dataset's latest observed day, not today's wall clock, so this gate
-also works with historical snapshots. It does not detect a uniformly stale
-snapshot or guarantee atomic writes if a later model fit fails; run against
-a completed sales snapshot, without simultaneous imports.
+the blocked JSON to stderr before any model fits or writes. Without flags,
+the reference is the dataset's latest observed day (schema version 1), so
+historical snapshots work as before but a uniformly stale snapshot can pass.
+
+**Explicit freshness contract:** supply `--as-of YYYY-MM-DD` to either
+entry point when the expected last completed sales day is known. The
+opt-in schema version 2 adds `as_of` to the JSON report. Every SKU must
+reach that day; no sales dates may exceed it. `stale_product` reports days
+behind the reference using only observations on or before that day;
+`future_sales` counts observations after it. A future row cannot hide a
+missing completed day. Neither mode uses the wall clock. The flag is a
+validation cutoff, not a filter or a request to train on a historical subset.
+
+The seeded 730-day dataset ends on December 30, 2025:
+
+```bash
+python -m src.generate_data
+python -m src.quality --as-of 2025-12-30     # passes
+python -m src.quality --as-of 2025-12-31     # exits 2: all five SKUs stale
+python -m src.quality --as-of 2025-12-29     # exits 2: future sales in all five SKUs
+python -m src.forecast --as-of 2025-12-30    # validated forecast run
+```
+
+Set the date from the batch's upstream sales-completion schedule. This is
+an explicit snapshot contract, not a wall-clock alert or proof that a feed
+has arrived. Neither mode guarantees atomic writes if a later fit fails;
+run against a completed snapshot without simultaneous imports.
 
 Reproduce a clean and a corrupted fixture without touching the forecast results:
 
@@ -109,7 +131,9 @@ python -m src.quality --db data/quality-demo.db  # exits 2: missing_days, SKU-00
 This is a reproducible synthetic-data contract, not evidence of real-world
 forecast accuracy or a monitoring service. CI tests intentional faults and
 checks that the batch leaves existing forecasts untouched when preflight fails.
-The rolling benchmark remains unchanged.
+The CI `synthetic-sales-quality` artifact contains the actual clean,
+uniformly stale and future-date preflight JSON reports, using the examples
+above with verified expected exit codes. The rolling benchmark remains unchanged.
 
 ## How It Works
 
