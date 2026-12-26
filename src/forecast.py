@@ -2,15 +2,19 @@
 import json
 import logging
 import sqlite3
+import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from prophet import Prophet
+
+from src.quality import DB_PATH, HOLDOUT_DAYS, SalesQualityError, check_sales
+
+if TYPE_CHECKING:
+    from prophet import Prophet
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT / "data" / "inventory.db"
-HOLDOUT_DAYS = 28
 HORIZON_DAYS = 28
 
 logging.getLogger("cmdstanpy").setLevel(logging.WARNING)
@@ -27,7 +31,11 @@ def load_sales(product_id: str, db_path: Path = DB_PATH) -> pd.DataFrame:
     return df
 
 
-def _fit(train: pd.DataFrame) -> Prophet:
+def _fit(train: pd.DataFrame) -> "Prophet":
+    # Import the model only after the batch preflight; dependency logging must
+    # not pollute the machine-readable blocked report.
+    from prophet import Prophet
+
     m = Prophet(weekly_seasonality=True, yearly_seasonality=True,
                 daily_seasonality=False, changepoint_prior_scale=0.05)
     m.add_regressor("on_promo")
@@ -90,15 +98,22 @@ def evaluate_product(product_id: str, db_path: Path = DB_PATH) -> dict:
 
 
 def run_all(db_path: Path = DB_PATH) -> list[dict]:
-    con = sqlite3.connect(db_path)
-    ids = [r[0] for r in con.execute("SELECT product_id FROM products")]
-    con.close()
-    results = [evaluate_product(pid, db_path) for pid in ids]
+    report = check_sales(db_path)
+    if report["status"] != "pass":
+        raise SalesQualityError(report)
+    # Validate the entire batch before the first model fit or forecast write.
+    results = [evaluate_product(row["product_id"], db_path)
+               for row in report["products"]]
     (ROOT / "data" / "mape_results.json").write_text(json.dumps(results, indent=2))
     return results
 
 
 if __name__ == "__main__":
-    for r in run_all():
+    try:
+        results = run_all()
+    except SalesQualityError as exc:
+        print(json.dumps(exc.report, indent=2), file=sys.stderr)
+        raise SystemExit(2) from None
+    for r in results:
         print(f"{r['product_id']}: weekly MAPE {r['weekly_mape']}% "
               f"(seasonal naive {r['seasonal_naive_weekly_mape']}%)")

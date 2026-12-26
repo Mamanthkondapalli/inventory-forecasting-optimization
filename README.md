@@ -70,6 +70,47 @@ python -m src.backtest --folds 4 > backtest.csv
 
 Small optimizer differences can affect the last decimal place.
 
+## Sales quality gate
+
+A forecast can look plausible when input sales have missing days or a stale SKU.
+Before fitting any model or replacing any saved forecast, the batch now checks
+all products for consecutive, canonical daily dates; at least 35 days of
+history (28-day holdout + seven baseline training days); a common latest
+observed date; nonnegative integer units; binary promotion flags; no unknown
+product rows; and a nonzero 28-day holdout for the MAPE metric. It fails closed
+when the database cannot be read or has no products.
+
+The standalone preflight reads SQLite without modifying it and emits stable
+JSON (schema version 1, per-product dates/counts, issue codes and counts).
+A failure exits with code 2. The forecast entry point also exits 2, printing
+the blocked JSON to stderr before any model fits or writes. The date reference
+is the dataset's latest observed day, not today's wall clock, so this gate
+also works with historical snapshots. It does not detect a uniformly stale
+snapshot or guarantee atomic writes if a later model fit fails; run against
+a completed sales snapshot, without simultaneous imports.
+
+Reproduce a clean and a corrupted fixture without touching the forecast results:
+
+```bash
+python -m src.generate_data
+python -m src.quality
+python - <<'PY'
+import sqlite3
+from pathlib import Path
+import shutil
+copy = Path("data/quality-demo.db")
+shutil.copyfile("data/inventory.db", copy)
+with sqlite3.connect(copy) as con:
+    con.execute("DELETE FROM daily_sales WHERE product_id='SKU-005' AND sale_date='2025-12-28'")
+PY
+python -m src.quality --db data/quality-demo.db  # exits 2: missing_days, SKU-005
+```
+
+This is a reproducible synthetic-data contract, not evidence of real-world
+forecast accuracy or a monitoring service. CI tests intentional faults and
+checks that the batch leaves existing forecasts untouched when preflight fails.
+The rolling benchmark remains unchanged.
+
 ## How It Works
 
 1. **`src/generate_data.py`** — simulates 2 years of daily sales for 5 SKUs
