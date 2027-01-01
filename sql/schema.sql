@@ -35,3 +35,10 @@ CREATE TABLE IF NOT EXISTS forecasts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_date ON daily_sales(sale_date);
+
+-- Canonical batch metrics are replaced transactionally with forecasts.
+CREATE TABLE IF NOT EXISTS forecast_metrics (
+    product_id TEXT PRIMARY KEY REFERENCES products(product_id),
+    weekly_mape REAL NOT NULL,
+    seasonal_naive_weekly_mape REAL NOT NULL
+);

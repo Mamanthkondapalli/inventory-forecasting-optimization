@@ -108,8 +108,8 @@ python -m src.forecast --as-of 2025-12-30    # validated forecast run
 
 Set the date from the batch's upstream sales-completion schedule. This is
 an explicit snapshot contract, not a wall-clock alert or proof that a feed
-has arrived. Neither mode guarantees atomic writes if a later fit fails;
-run against a completed snapshot without simultaneous imports.
+has arrived. The forecast batch now reserves the SQLite source snapshot while preparing all
+SKU outputs; see the publication contract below.
 
 Reproduce a clean and a corrupted fixture without touching the forecast results:
 
@@ -134,6 +134,75 @@ checks that the batch leaves existing forecasts untouched when preflight fails.
 The CI `synthetic-sales-quality` artifact contains the actual clean,
 uniformly stale and future-date preflight JSON reports, using the examples
 above with verified expected exit codes. The rolling benchmark remains unchanged.
+
+## Atomic forecast batch publication
+
+The forecasting CLI now prepares every SKU's 28 days for both scenarios and
+the weekly backtest metrics **before replacing any forecast rows**. It validates
+the exact SKU/scenario/date coverage, finite nonnegative predictions and ordered
+intervals, and finite nonnegative metrics. One SQLite transaction replaces the
+forecast table and the canonical `forecast_metrics` table together; a failure
+during a later model fit or a later insert cannot leave the earlier SKUs on a
+different batch. Existing databases get the metrics table inside that same
+transaction, so a failed first publication does not leave a half-installed schema.
+
+```sh
+python -m src.generate_data
+python -m src.forecast --as-of 2025-12-30
+python -m src.optimize  # explicit existing step: refresh policies for the new forecasts
+```
+
+The normal CLI still prints the five weekly MAPE comparisons for the seeded
+fixture and creates `data/mape_results.json` in the original format. Use
+`--db /path/to/inventory.db` to operate on a separate database; its JSON mirror
+is written beside that file. An alternate database filename, e.g.
+`experiment.db`, uses `experiment.db.mape_results.json` so it cannot overwrite
+the default mirror in the same directory. Model fits return staged rows internally rather
+than publishing individual products; the internal Python helper
+`evaluate_product` now returns prepared rows and metrics without writing.
+
+The JSON file is a **non-authoritative export** of the SQL metrics. The batch
+prepares its temporary file in the destination directory before changing SQL,
+and replaces the mirror atomically after the SQLite commit. A pre-commit fit,
+validation, export-preparation or SQL failure emits a blocked JSON diagnostic
+on stderr (exit 2, no partial success lines); previous forecasts, canonical
+metrics and old mirror survive. The CLI suppresses dependency Python logging and warnings
+during the operation so the structured failure report is not mixed with
+model-library diagnostics; programmatic callers retain their logging and
+warning settings. Sales quality failures retain their existing report format. If SQL commits but the final file replacement fails, the CLI
+returns exit 3 with `committed_export_failed`, **not** a rollback claim.
+The SQL forecast and metrics transaction is already complete. Repair the mirror
+without fitting or modifying SQL:
+
+```sh
+python -m src.forecast --export-metrics-only
+# or: python -m src.forecast --db /path/to/inventory.db --export-metrics-only
+```
+
+The repair reads current canonical metrics under a serialized SQLite write
+reservation, checks that each metrics SKU has both 28-row forecast scenarios, refuses
+missing/incomplete legacy state and does not reuse stale prepared metrics over
+a newer SQL batch. The database must be managed by the pipeline; these basic
+coverage checks are not an integrity or audit check against arbitrary SQL
+edits. It cannot make a JSON file and a database commit atomic across process
+crashes; after interruption or export failure, repair from SQL.
+The batch uses a SQLite write reservation during preflight, fitting and
+publication to pin sales against concurrent SQLite writers (which may wait or
+time out). This is a small local demonstration, not a distributed/high-
+availability publication protocol. Running `src.optimize` remains a separate
+explicit step; old policies are not silently replaced by forecasting. Refresh
+policies after a successful forecast. Independent dashboard queries/cache
+entries are not one cross-table snapshot.
+
+The fault tests reproduce a seeded successful batch then inject a later fit
+failure and a real SQLite insert abort on the fifth SKU after doubling the
+synthetic sales values. The earlier saved forecasts and metrics remain intact;
+a separate post-commit export fault exercises repair. These are reproducible
+local engineering tests, not claims of real-world forecast quality.
+
+```sh
+pytest -v tests/test_forecast_publication.py
+```
 
 ## How It Works
 
