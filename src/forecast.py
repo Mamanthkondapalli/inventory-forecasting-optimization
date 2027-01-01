@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import warnings
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
@@ -320,14 +321,16 @@ def main() -> int:
     args = parser.parse_args()
     if args.export_metrics_only and args.as_of is not None:
         parser.error("--as-of applies only to forecast fitting")
-    # CLI errors are machine-readable. Third-party model logging can lazily
-    # reset levels or include provider internals. Suppress Python logging only
-    # during this CLI operation; programmatic callers retain their settings.
+    # CLI errors are machine-readable. Third-party model libraries can emit
+    # logging or Python warnings with provider internals before a failure.
+    # Scope suppression to this CLI operation and restore both settings.
     previous_disable = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
-        results = (export_metrics(args.db) if args.export_metrics_only
-                   else run_all(args.db, as_of=args.as_of))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            results = (export_metrics(args.db) if args.export_metrics_only
+                       else run_all(args.db, as_of=args.as_of))
     except SalesQualityError as exc:
         print(json.dumps(exc.report, indent=2), file=sys.stderr)
         return 2
