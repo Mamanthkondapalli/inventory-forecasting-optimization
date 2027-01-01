@@ -362,3 +362,37 @@ def test_named_database_keeps_separate_json_mirror(prior, monkeypatch):
     assert repaired.returncode == 0, repaired.stderr
     assert json.loads(alternate_export.read_text()) == results
     assert (db.read_bytes(), export.read_bytes()) == (original_db, original_json)
+
+
+def test_cli_dependency_warnings_are_scoped_and_do_not_pollute_json(
+    prior, monkeypatch, capsys,
+):
+    import warnings
+
+    db, export = prior
+    old, old_json = _snapshot(db), export.read_bytes()
+
+    def noisy_failure(*_):
+        warnings.warn("injected model-library warning", RuntimeWarning, stacklevel=1)
+        raise RuntimeError("fault")
+
+    monkeypatch.setattr(forecast, "evaluate_product", noisy_failure)
+    monkeypatch.setattr(sys, "argv", ["forecast", "--db", str(db)])
+    # Even with warnings explicitly enabled by the calling process, main()
+    # emits only the structured CLI diagnostic and restores its filters.
+    with warnings.catch_warnings(record=True) as observed:
+        warnings.simplefilter("always")
+        previous = list(warnings.filters)
+        assert forecast.main() == 2
+        assert warnings.filters == previous
+        warnings.warn("outside CLI", RuntimeWarning, stacklevel=1)
+    assert [str(w.message) for w in observed] == ["outside CLI"]
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert json.loads(captured.err)["reason"] == "forecast_preparation_failed"
+    assert "model-library warning" not in captured.err
+    # The programmatic API must still expose dependency warnings.
+    with pytest.warns(RuntimeWarning, match="injected model-library warning"):
+        with pytest.raises(forecast.ForecastPublicationError):
+            forecast.run_all(db)
+    _assert_unchanged(db, old, export, old_json)
