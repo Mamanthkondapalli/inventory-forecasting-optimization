@@ -166,10 +166,10 @@ prepares its temporary file in the destination directory before changing SQL,
 and replaces the mirror atomically after the SQLite commit. A pre-commit fit,
 validation, export-preparation or SQL failure emits a blocked JSON diagnostic
 on stderr (exit 2, no partial success lines); previous forecasts, canonical
-metrics and old mirror survive. The CLI suppresses dependency Python logging
+metrics and old mirror survive. The CLI suppresses dependency Python logging and warnings
 during the operation so the structured failure report is not mixed with
-model-library logs; programmatic callers retain their logging settings. Sales
-quality failures retain their existing report format. If SQL commits but the final file replacement fails, the CLI
+model-library diagnostics; programmatic callers retain their logging and
+warning settings. Sales quality failures retain their existing report format. If SQL commits but the final file replacement fails, the CLI
 returns exit 3 with `committed_export_failed`, **not** a rollback claim.
 The SQL forecast and metrics transaction is already complete. Repair the mirror
 without fitting or modifying SQL:
